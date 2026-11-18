@@ -21,6 +21,14 @@ build tag, for example `-tags=llvm19` to use LLVM 19.
 When using `byollvm` with an older LLVM, also select its version tag, for
 example `-tags=byollvm,llvm22`, so version-specific APIs match the supplied headers.
 
+LLVM 23 splits branch opcodes into `UncondBr` and `CondBr`; `Br` remains
+available only with older version tags. `IntrinsicDescriptors` exposes the
+linked LLVM's metadata: LLVM 23 uses `Overloaded`/`Match` records and separate
+vector and element constraints instead of `ArgumentKind`. See `IITDescriptor`
+for the version-specific fields. Size optimization uses `default<O2>` with
+`optsize`/`minsize` attributes; LLVM 23 terminates the process for the removed
+`default<Os>` and `default<Oz>` pipelines instead of returning an error.
+
 ## Usage
 
 If you have a supported LLVM installation, you should be able to do a simple `go get`:

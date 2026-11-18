@@ -36,7 +36,9 @@ func NewPassBuilderOptions() (pbo PassBuilderOptions) {
 //	default<O3>  -- run the default -O3 passes
 //
 // For LLVM 23 and newer, size optimization uses default<O2> with function
-// attributes: optsize for -Os, and optsize plus minsize for -Oz.
+// attributes: optsize for -Os, and optsize plus minsize for -Oz. LLVM 23 no
+// longer accepts default<Os> or default<Oz>; those pipelines terminate the
+// process instead of returning an error.
 func (mod Module) RunPasses(passes string, tm TargetMachine, options PassBuilderOptions) error {
 	cpasses := C.CString(passes)
 	defer C.free(unsafe.Pointer(cpasses))

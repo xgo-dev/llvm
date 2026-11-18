@@ -88,6 +88,9 @@ jobs:
           - llvm: 22
             version: '22.1.0'
             sha256: 00199342f0cedfae60421d5d4ce0f1e217a06d7617611c8541372c47269c7084
+          - llvm: 23
+            version: '23.1.0'
+            sha256: 09ae6f0473ba6dd9c4473190398be20df4ce96f3196cf2be4bd60efd61b33fe3
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -187,13 +190,20 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        llvm: [22]
-    container: fedora:44
+        include:
+          - llvm: 22
+            fedora: 44
+          - llvm: 23
+            fedora: 45
+    container: fedora:${{ matrix.fedora }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
       - name: Install dependencies (default LLVM)
-        run: dnf install --assumeyes g++ golang llvm-devel
+        run: |
+          dnf install --assumeyes g++ golang llvm-devel
+          version="$(llvm-config --version)"
+          test "${version%%.*}" = "${{ matrix.llvm }}"
       - name: Test LLVM ${{ matrix.llvm }}
         run:
           go test -v -tags=llvm${{ matrix.llvm }}
