@@ -130,6 +130,7 @@ func llvmMetadataRefs(mds []Metadata) (*C.LLVMMetadataRef, C.unsigned) {
 
 //-------------------------------------------------------------------------
 // llvm.Opcode
+// Br / UncondBr / CondBr are version-gated; see branch_*.go.
 //-------------------------------------------------------------------------
 
 const (
@@ -137,6 +138,7 @@ const (
 	Switch      Opcode = C.LLVMSwitch
 	IndirectBr  Opcode = C.LLVMIndirectBr
 	Invoke      Opcode = C.LLVMInvoke
+	CallBr      Opcode = C.LLVMCallBr
 	Unreachable Opcode = C.LLVMUnreachable
 
 	// Standard Binary Operators
@@ -837,7 +839,10 @@ func (u Use) UsedValue() (v Value) { v.C = C.LLVMGetUsedValue(u.C); return }
 // Operations on Users
 func (v Value) Operand(i int) (rv Value)   { rv.C = C.LLVMGetOperand(v.C, C.unsigned(i)); return }
 func (v Value) SetOperand(i int, op Value) { C.LLVMSetOperand(v.C, C.unsigned(i), op.C) }
-func (v Value) OperandsCount() int         { return int(C.LLVMGetNumOperands(v.C)) }
+
+// OperandUse returns the use at an operand index, including call operands.
+func (v Value) OperandUse(i int) (u Use) { u.C = C.LLVMGetOperandUse(v.C, C.unsigned(i)); return }
+func (v Value) OperandsCount() int       { return int(C.LLVMGetNumOperands(v.C)) }
 
 // Operations on terminator instructions (br, switch, etc). Unlike operands,
 // the number and meaning of successors has been stable across LLVM versions,
@@ -1260,6 +1265,16 @@ func (v Value) SetPersonality(p Value) {
 	C.LLVMSetPersonalityFn(v.C, p.C)
 }
 
+// CopyFunctionProperties replaces linkage, calling convention, alignment and
+// other function/global properties from a function in the same module. Absent
+// source properties are cleared. It preserves all of v's attributes, including
+// function attributes, so ABI rewrites can remap them independently. Bodies
+// and metadata attachments are not copied. It returns false without modifying
+// v for nil values, non-functions or functions in different modules.
+func (v Value) CopyFunctionProperties(from Value) bool {
+	return C.LLVMGoCopyFunctionProperties(v.C, from.C) != 0
+}
+
 // Operations on parameters
 func (v Value) ParamsCount() int { return int(C.LLVMCountParams(v.C)) }
 func (v Value) Params() []Value {
@@ -1347,6 +1362,11 @@ func NextInstruction(v Value) (rv Value)           { rv.C = C.LLVMGetNextInstruc
 func PrevInstruction(v Value) (rv Value)           { rv.C = C.LLVMGetPreviousInstruction(v.C); return }
 
 // Operations on call sites
+
+// ArgOperandsCount returns the number of arguments of a call, invoke or callbr.
+// Operand bundles, the called value and successor blocks are not arguments.
+func (v Value) ArgOperandsCount() int { return int(C.LLVMGetNumArgOperands(v.C)) }
+
 func (v Value) SetInstructionCallConv(cc CallConv) {
 	C.LLVMSetInstructionCallConv(v.C, C.unsigned(cc))
 }
