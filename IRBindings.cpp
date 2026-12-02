@@ -23,6 +23,7 @@
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include <algorithm>
+#include <tuple>
 
 using namespace llvm;
 
@@ -169,21 +170,31 @@ LLVMValueRef LLVMGoGetInlineAsm(LLVMTypeRef Ty, char *AsmString,
 LLVMValueRef LLVMGoBuildIntrinsicCall(LLVMBuilderRef B, LLVMTypeRef RetTy,
                                       unsigned ID, LLVMValueRef *Args,
                                       unsigned Count, const char *Name) {
+  if (!ID || ID >= Intrinsic::num_intrinsics)
+    return nullptr;
   Intrinsic::ID IntrinsicID = static_cast<Intrinsic::ID>(ID);
   ArrayRef<Value *> UnwrappedArgs(unwrap(Args), Count);
   SmallVector<Type *, 8> ParamTys;
   SmallVector<Type *, 8> OverloadTys;
+  SmallVector<Intrinsic::IITDescriptor, 8> Infos;
+  unsigned FixedCount = Count;
+  bool IsVarArg = false;
+#if LLVM_VERSION_MAJOR >= 23
+  std::tie(std::ignore, FixedCount, IsVarArg) =
+      Intrinsic::getIntrinsicInfoTableEntries(IntrinsicID, Infos);
+  if (Count < FixedCount || (!IsVarArg && Count != FixedCount))
+    return nullptr;
+#endif
 
-  ParamTys.reserve(Count);
-  for (Value *Arg : UnwrappedArgs)
+  ParamTys.reserve(FixedCount);
+  for (Value *Arg : UnwrappedArgs.take_front(FixedCount))
     ParamTys.push_back(Arg->getType());
 
-  FunctionType *FTy = FunctionType::get(unwrap(RetTy), ParamTys, false);
+  FunctionType *FTy = FunctionType::get(unwrap(RetTy), ParamTys, IsVarArg);
 #if LLVM_VERSION_MAJOR >= 23
   if (!Intrinsic::isSignatureValid(IntrinsicID, FTy, OverloadTys))
     return nullptr;
 #else
-  SmallVector<Intrinsic::IITDescriptor, 8> Infos;
   Intrinsic::getIntrinsicInfoTableEntries(IntrinsicID, Infos);
   ArrayRef<Intrinsic::IITDescriptor> InfoRef(Infos);
   if (Intrinsic::matchIntrinsicSignature(FTy, InfoRef, OverloadTys) !=

@@ -4,6 +4,7 @@ package llvm
 
 import (
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -131,6 +132,46 @@ func TestIntrinsicVariadicSignature(t *testing.T) {
 	b.CreateCall(ft, mod.IntrinsicDeclaration(id, types), []Value{
 		ConstInt(params[0], 1, false), ConstInt(params[1], 0, false), ConstInt(ctx.Int8Type(), 7, false),
 	}, "")
+	b.CreateRetVoid()
+	if err := VerifyModule(mod, ReturnStatusAction); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCreateVariadicIntrinsic(t *testing.T) {
+	ctx := NewContext()
+	defer ctx.Dispose()
+	mod := ctx.NewModule("stackmap")
+	defer mod.Dispose()
+	b := ctx.NewBuilder()
+	defer b.Dispose()
+	void := ctx.VoidType()
+	fn := AddFunction(mod, "caller", FunctionType(void, nil, false))
+	b.SetInsertPointAtEnd(ctx.AddBasicBlock(fn, "entry"))
+
+	id := LookupIntrinsicID("llvm.experimental.stackmap")
+	args := []Value{ConstInt(ctx.Int64Type(), 1, false), ConstInt(ctx.Int32Type(), 0, false)}
+	if call := b.CreateIntrinsic(void, id, args, ""); call.IsNil() {
+		t.Fatal("rejected stackmap with only its fixed arguments")
+	}
+	major, _ := strconv.Atoi(strings.SplitN(Version, ".", 2)[0])
+	if major >= 23 {
+		extra := ConstInt(ctx.Int8Type(), 7, false)
+		call := b.CreateIntrinsic(void, id, append(args, extra), "")
+		if call.IsNil() || call.ArgOperandsCount() != 3 || call.Operand(2) != extra {
+			t.Fatal("failed to forward the variadic stackmap argument")
+		}
+		if !b.CreateIntrinsic(void, id, args[:1], "").IsNil() {
+			t.Fatal("accepted stackmap with a missing fixed argument")
+		}
+		ctpop := LookupIntrinsicID("llvm.ctpop")
+		if !b.CreateIntrinsic(ctx.Int64Type(), ctpop, args, "").IsNil() {
+			t.Fatal("accepted an extra argument to a fixed-arity intrinsic")
+		}
+		if !b.CreateIntrinsic(void, 0, nil, "").IsNil() {
+			t.Fatal("accepted an unknown intrinsic ID")
+		}
+	}
 	b.CreateRetVoid()
 	if err := VerifyModule(mod, ReturnStatusAction); err != nil {
 		t.Fatal(err)
