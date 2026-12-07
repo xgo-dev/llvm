@@ -150,18 +150,25 @@ func intrinsicImmediateArgumentsInto(id int, signature Type, out []intrinsicInde
 // Value is an integer bit width, vector minimum lane count, pointer address
 // space, struct field count or vector divisor, according to Kind. Argument is
 // an overload index; ArgumentKind is LLVM's overload domain (0=any, 1=integer,
-// 2=float, 3=vector, 4=pointer, 7=match). Reference is the source overload index
-// for OneNthEltsVecArgument and VecOfAnyPtrsToElt. Scalable applies to Vector.
+// 2=float, 3=vector, 4=pointer, 7=match) on LLVM 14-22. LLVM 23 uses Kind
+// "Overloaded" and "Match" instead of "Argument". For "Overloaded",
+// VectorConstraint is 0=unconstrained, 1=vector, 2=scalar, and ElementConstraint
+// is 0=unconstrained, 1=integer, 2=float, 3=pointer. Both constraints apply;
+// ArgumentKind is unused. Dependent kinds drop the "Argument" suffix in LLVM 23.
+// Reference is the source overload index for OneNthEltsVecArgument (LLVM 23:
+// OneNthEltsVec) and VecOfAnyPtrsToElt. Scalable applies to Vector.
 // Fields without a meaning for Kind are zero. The result descriptor precedes
 // the parameter descriptors; composite types are encoded recursively.
 // An unrecognized LLVM descriptor has Kind="Unknown" and its raw kind in Value.
 type IITDescriptor struct {
-	Kind         string
-	Value        uint32
-	Argument     uint32
-	ArgumentKind uint32
-	Reference    uint32
-	Scalable     bool
+	Kind              string
+	Value             uint32
+	Argument          uint32
+	ArgumentKind      uint32
+	Reference         uint32
+	VectorConstraint  uint32
+	ElementConstraint uint32
+	Scalable          bool
 }
 
 // IntrinsicDescriptors reads the linked LLVM's IIT table. No instruction list
@@ -186,7 +193,9 @@ func IntrinsicDescriptors(id int) []IITDescriptor {
 	for i, d := range raw[:n] {
 		out[i] = IITDescriptor{Kind: C.GoString(d.kind), Value: uint32(d.value),
 			Argument: uint32(d.argument), ArgumentKind: uint32(d.argument_kind),
-			Reference: uint32(d.reference), Scalable: d.scalable != 0}
+			Reference:        uint32(d.reference),
+			VectorConstraint: uint32(d.vector_constraint), ElementConstraint: uint32(d.element_constraint),
+			Scalable: d.scalable != 0}
 	}
 	return out
 }

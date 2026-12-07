@@ -29,6 +29,7 @@ unsigned LLVMGoIntrinsicImmArgs(unsigned ID, LLVMTypeRef Signature,
 typedef struct {
   const char *kind;
   unsigned value, argument, argument_kind, reference;
+  unsigned vector_constraint, element_constraint;
   LLVMBool scalable;
 } LLVMGoIITDescriptor;
 // Return the full count; write at most Capacity entries when Out is non-null.

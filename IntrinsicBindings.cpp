@@ -36,8 +36,6 @@ LLVMGoIntrinsicSignature LLVMGoMatchIntrinsicSignature(unsigned ID,
     return Result;
   SmallVector<Type *, 8> Types;
 #if LLVM_VERSION_MAJOR >= 23
-  // LLVM 23 renamed this API. The binding's supported/tested ceiling is LLVM
-  // 22; a full LLVM 23 port must also adapt the IIT descriptor representation.
   if (!Intrinsic::isSignatureValid(ID, FT, Types))
     return Result;
 #else
@@ -110,6 +108,83 @@ size_t LLVMGoIntrinsicDescriptors(unsigned ID, LLVMGoIITDescriptor *Out,
   for (size_t I = 0; I < std::min(Entries.size(), Capacity); ++I) {
     auto Dsc = Entries[I];
     LLVMGoIITDescriptor R{};
+#if LLVM_VERSION_MAJOR >= 23
+    switch (Dsc.Kind) {
+#define KIND(K)                                                                \
+  case D::K:                                                                   \
+    R.kind = #K;                                                               \
+    break
+      KIND(Void);
+      KIND(VarArg);
+      KIND(MMX);
+      KIND(Token);
+      KIND(Metadata);
+      KIND(Half);
+      KIND(BFloat);
+      KIND(Float);
+      KIND(Double);
+      KIND(Quad);
+      KIND(AMX);
+      KIND(PPCQuad);
+      KIND(AArch64Svcount);
+      KIND(WasmExternref);
+      KIND(WasmFuncref);
+#undef KIND
+    case D::Integer:
+      R.kind = "Integer";
+      R.value = Dsc.IntegerWidth;
+      break;
+    case D::Pointer:
+      R.kind = "Pointer";
+      R.value = Dsc.PointerAddressSpace;
+      break;
+    case D::Struct:
+      R.kind = "Struct";
+      R.value = Dsc.StructNumElements;
+      break;
+    case D::Vector:
+      R.kind = "Vector";
+      R.value = Dsc.VectorWidth.getKnownMinValue();
+      R.scalable = Dsc.VectorWidth.isScalable();
+      break;
+    case D::Overloaded: {
+      R.kind = "Overloaded";
+      R.argument = Dsc.getOverloadIndex();
+      auto Constraints = Dsc.getOverloadConstraints();
+      R.vector_constraint = Constraints.first;
+      R.element_constraint = Constraints.second;
+      break;
+    }
+#define ARG(K)                                                                 \
+  case D::K:                                                                   \
+    R.kind = #K;                                                               \
+    R.argument = Dsc.getOverloadIndex();                                         \
+    break
+      ARG(Match);
+      ARG(Extend);
+      ARG(Trunc);
+      ARG(SameVecWidth);
+      ARG(VecElement);
+      ARG(Subdivide2);
+      ARG(Subdivide4);
+      ARG(VecOfBitcastsToInt);
+#undef ARG
+    case D::OneNthEltsVec:
+      R.kind = "OneNthEltsVec";
+      R.reference = Dsc.getOverloadIndex();
+      R.value = Dsc.getVectorDivisor();
+      break;
+    case D::VecOfAnyPtrsToElt:
+      R.kind = "VecOfAnyPtrsToElt";
+      R.argument = Dsc.getOverloadIndex();
+      R.reference = Dsc.getRefOverloadIndex();
+      break;
+    default:
+      R.kind = "Unknown";
+      R.value = static_cast<unsigned>(Dsc.Kind);
+      break;
+    }
+#else
     switch (Dsc.Kind) {
 #define KIND(K)                                                                \
   case D::K:                                                                   \
@@ -200,6 +275,7 @@ size_t LLVMGoIntrinsicDescriptors(unsigned ID, LLVMGoIITDescriptor *Out,
       R.value = static_cast<unsigned>(Dsc.Kind);
       break;
     }
+#endif
     Out[I] = R;
   }
   return Entries.size();

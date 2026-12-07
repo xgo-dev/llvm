@@ -4,6 +4,7 @@ package llvm
 
 import (
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -137,6 +138,46 @@ func TestIntrinsicVariadicSignature(t *testing.T) {
 	}
 }
 
+func TestCreateVariadicIntrinsic(t *testing.T) {
+	ctx := NewContext()
+	defer ctx.Dispose()
+	mod := ctx.NewModule("stackmap")
+	defer mod.Dispose()
+	b := ctx.NewBuilder()
+	defer b.Dispose()
+	void := ctx.VoidType()
+	fn := AddFunction(mod, "caller", FunctionType(void, nil, false))
+	b.SetInsertPointAtEnd(ctx.AddBasicBlock(fn, "entry"))
+
+	id := LookupIntrinsicID("llvm.experimental.stackmap")
+	args := []Value{ConstInt(ctx.Int64Type(), 1, false), ConstInt(ctx.Int32Type(), 0, false)}
+	if call := b.CreateIntrinsic(void, id, args, ""); call.IsNil() {
+		t.Fatal("rejected stackmap with only its fixed arguments")
+	}
+	major, _ := strconv.Atoi(strings.SplitN(Version, ".", 2)[0])
+	if major >= 23 {
+		extra := ConstInt(ctx.Int8Type(), 7, false)
+		call := b.CreateIntrinsic(void, id, append(args, extra), "")
+		if call.IsNil() || call.ArgOperandsCount() != 3 || call.Operand(2) != extra {
+			t.Fatal("failed to forward the variadic stackmap argument")
+		}
+		if !b.CreateIntrinsic(void, id, args[:1], "").IsNil() {
+			t.Fatal("accepted stackmap with a missing fixed argument")
+		}
+		ctpop := LookupIntrinsicID("llvm.ctpop")
+		if !b.CreateIntrinsic(ctx.Int64Type(), ctpop, args, "").IsNil() {
+			t.Fatal("accepted an extra argument to a fixed-arity intrinsic")
+		}
+		if !b.CreateIntrinsic(void, 0, nil, "").IsNil() {
+			t.Fatal("accepted an unknown intrinsic ID")
+		}
+	}
+	b.CreateRetVoid()
+	if err := VerifyModule(mod, ReturnStatusAction); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestIntrinsicMetadata(t *testing.T) {
 	generic, target := 0, 0
 	for id := 1; id < IntrinsicCount(); id++ {
@@ -175,6 +216,9 @@ func TestIntrinsicMetadata(t *testing.T) {
 	}
 	got := IntrinsicDescriptors(LookupIntrinsicID("llvm.ctpop"))
 	want := []IITDescriptor{{Kind: "Argument", ArgumentKind: 1}, {Kind: "Argument", ArgumentKind: 7}}
+	if strings.HasPrefix(Version, "23.") {
+		want = []IITDescriptor{{Kind: "Overloaded", ElementConstraint: 1}, {Kind: "Match"}}
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ctpop descriptors: %+v", got)
 	}
@@ -227,6 +271,69 @@ func TestIntrinsicOutputCapacity(t *testing.T) {
 			} else if d.value != sentinel || d.kind != nil {
 				t.Fatalf("capacity %d: overwrote descriptor %d", capacity, i)
 			}
+		}
+	}
+}
+
+func TestLLVM23IntrinsicDescriptorConstraints(t *testing.T) {
+	if !strings.HasPrefix(Version, "23.") {
+		t.Skip("LLVM 23 IIT representation")
+	}
+	for _, test := range []struct {
+		name string
+		want []IITDescriptor
+	}{
+		{"llvm.vector.reduce.add", []IITDescriptor{
+			{Kind: "VecElement"},
+			{Kind: "Overloaded", VectorConstraint: 1, ElementConstraint: 1},
+		}},
+		{"llvm.memcpy", []IITDescriptor{
+			{Kind: "Void"},
+			{Kind: "Overloaded", VectorConstraint: 2, ElementConstraint: 3},
+			{Kind: "Overloaded", Argument: 1, VectorConstraint: 2, ElementConstraint: 3},
+			{Kind: "Overloaded", Argument: 2, ElementConstraint: 1},
+			{Kind: "Integer", Value: 1},
+		}},
+		{"llvm.masked.gather", []IITDescriptor{
+			{Kind: "Overloaded", VectorConstraint: 1},
+			{Kind: "VecOfAnyPtrsToElt", Argument: 1, Reference: 0},
+			{Kind: "SameVecWidth"},
+			{Kind: "Integer", Value: 1},
+			{Kind: "Match"},
+		}},
+		{"llvm.vector.deinterleave2", []IITDescriptor{
+			{Kind: "Struct", Value: 2},
+			{Kind: "OneNthEltsVec", Value: 2, Reference: 0},
+			{Kind: "OneNthEltsVec", Value: 2, Reference: 0},
+			{Kind: "Overloaded", VectorConstraint: 1},
+		}},
+		{"llvm.experimental.stackmap", []IITDescriptor{
+			{Kind: "Void"}, {Kind: "Integer", Value: 64},
+			{Kind: "Integer", Value: 32}, {Kind: "VarArg"},
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := IntrinsicDescriptors(LookupIntrinsicID(test.name)); !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("descriptors: %+v, want %+v", got, test.want)
+			}
+		})
+	}
+
+	ctx := NewContext()
+	defer ctx.Dispose()
+	id := LookupIntrinsicID("llvm.vector.reduce.add")
+	for _, test := range []struct {
+		result, argument Type
+		match            bool
+	}{
+		{ctx.Int32Type(), VectorType(ctx.Int32Type(), 4), true},
+		{ctx.Int32Type(), ScalableVectorType(ctx.Int32Type(), 4), true},
+		{ctx.Int32Type(), ctx.Int32Type(), false},
+		{ctx.FloatType(), VectorType(ctx.FloatType(), 4), false},
+	} {
+		signature := FunctionType(test.result, []Type{test.argument}, false)
+		if _, ok := MatchIntrinsicSignature(id, signature); ok != test.match {
+			t.Fatalf("signature %s: match=%v, want %v", signature, ok, test.match)
 		}
 	}
 }
