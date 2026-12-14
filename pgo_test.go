@@ -20,9 +20,10 @@ func pgoProfdata(t *testing.T) string {
 	if config := os.Getenv("LLVM_CONFIG"); config != "" {
 		out, err := exec.Command(config, "--bindir").Output()
 		if err != nil {
-			t.Fatal(err)
+			t.Logf("cannot query %s --bindir: %v", config, err)
+		} else {
+			names = append([]string{filepath.Join(strings.TrimSpace(string(out)), "llvm-profdata")}, names...)
 		}
-		names = append([]string{filepath.Join(strings.TrimSpace(string(out)), "llvm-profdata")}, names...)
 	}
 	for _, name := range names {
 		out, err := exec.Command(name, "--version").Output()
@@ -55,10 +56,17 @@ func TestPGOCounterUpdates(t *testing.T) {
 	}
 	for _, atomic := range []bool{false, true} {
 		mod := transformationModule(t, "define void @run() { ret void }")
-		if _, err := mod.RunPassesWithPGO("default<O0>", TargetMachine{}, PGOOptions{Action: PGOGenerate, AtomicCounters: atomic}); err != nil {
+		matched, err := mod.RunPassesWithPGO("default<O0>", TargetMachine{}, PGOOptions{Action: PGOGenerate, AtomicCounters: atomic})
+		if err != nil {
 			t.Fatal(err)
 		}
-		if mod.NamedGlobal("__profc_run").IsNil() || strings.Contains(mod.String(), "atomicrmw add") != atomic {
+		if matched != 0 {
+			t.Fatalf("generation returned %d matched definitions, want 0", matched)
+		}
+		if mod.NamedGlobal("__profc_run").IsNil() {
+			t.Fatal("missing counter for run")
+		}
+		if strings.Contains(mod.String(), "atomicrmw add") != atomic {
 			t.Fatalf("unexpected IR with AtomicCounters=%v:\n%s", atomic, mod)
 		}
 	}
@@ -107,8 +115,11 @@ define void @unmatched() { call void @cold() ret void }
 				}
 				mod := transformationModule(t, ir)
 				matched, err := mod.RunPassesWithPGO(pipeline, TargetMachine{}, PGOOptions{Action: PGOUse, ProfileFile: file})
-				if err != nil || matched != 2 {
-					t.Fatalf("matched %d definitions, want 2: %v", matched, err)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if matched != 2 {
+					t.Fatalf("matched %d definitions, want 2", matched)
 				}
 				text := mod.String()
 				if !strings.Contains(text, `!"function_entry_count", i64 100`) || !strings.Contains(text, fmt.Sprintf(`!"branch_weights", i32 %d, i32 %d`, hot, 100-hot)) {
@@ -116,6 +127,32 @@ define void @unmatched() { call void @cold() ret void }
 				}
 			}
 		})
+	}
+}
+
+func TestPGOInvalidArguments(t *testing.T) {
+	mod := transformationModule(t, "define void @run() { ret void }")
+	gen := PGOOptions{Action: PGOGenerate}
+	for _, tc := range []struct {
+		mod      Module
+		pipeline string
+		opts     PGOOptions
+		want     string
+	}{
+		{Module{}, "default<O2>", gen, "RunPassesWithPGO requires a module"},
+		{mod, "default<O2>", PGOOptions{}, "unknown PGO action"},
+		{mod, "default<O2>", PGOOptions{Action: PGOUse}, "requires an input profile"},
+		{mod, "default<O2>", PGOOptions{Action: PGOGenerate, ProfileFile: "sample"}, "does not take an input profile"},
+		{mod, "default<O2>", PGOOptions{Action: PGOUse, ProfileFile: "sample", AtomicCounters: true}, "AtomicCounters requires PGOGenerate"},
+		{mod, "default<O2>\x00", gen, "NUL byte"},
+		{mod, "default<O2>", PGOOptions{Action: PGOUse, ProfileFile: "bad\x00path"}, "NUL byte"},
+	} {
+		if _, err := tc.mod.RunPassesWithPGO(tc.pipeline, TargetMachine{}, tc.opts); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("pipeline %q options %+v: got %v, want %q", tc.pipeline, tc.opts, err, tc.want)
+		}
+	}
+	if err := ValidateIRPGOProfile("bad\x00path"); err == nil || !strings.Contains(err.Error(), "NUL byte") {
+		t.Errorf("profile with a NUL in its path: %v", err)
 	}
 }
 
@@ -133,11 +170,6 @@ func TestPGODiagnostics(t *testing.T) {
 		}
 		return
 	}
-	for _, opts := range []PGOOptions{{}, {Action: PGOUse}, {Action: PGOGenerate, ProfileFile: missing}, {Action: PGOUse, ProfileFile: missing, AtomicCounters: true}} {
-		if _, err := mod.RunPassesWithPGO("default<O2>", TargetMachine{}, opts); err == nil {
-			t.Errorf("accepted options %+v", opts)
-		}
-	}
 	for _, pipeline := range []string{"unknown-pgo-pass", "default<Os>", "lto-pre-link<Oz>"} {
 		if _, err := mod.RunPassesWithPGO(pipeline, TargetMachine{}, use); err == nil {
 			t.Errorf("invalid pipeline %q did not produce an error", pipeline)
@@ -145,6 +177,10 @@ func TestPGODiagnostics(t *testing.T) {
 	}
 	if _, err := mod.RunPassesWithPGO("default<O2>", TargetMachine{}, use); err == nil || !strings.Contains(err.Error(), "missing") {
 		t.Fatalf("missing profile pass diagnostic: %v", err)
+	}
+	// An earlier diagnostic on this context must not fail the next pipeline.
+	if _, err := mod.RunPassesWithPGO("default<O0>", TargetMachine{}, PGOOptions{Action: PGOGenerate}); err != nil {
+		t.Fatalf("generation after a profile error: %v", err)
 	}
 
 	file := filepath.Join(t.TempDir(), "text")

@@ -21,8 +21,7 @@ LLVMErrorRef LLVMGoRunPassesWithPGO(LLVMModuleRef, LLVMTargetMachineRef,
 }
 #else
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/IR/DiagnosticInfo.h"
-#include "llvm/IR/DiagnosticPrinter.h"
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Passes/PassBuilder.h"
 #include "llvm/Passes/StandardInstrumentations.h"
@@ -36,34 +35,11 @@ using namespace llvm;
 
 DEFINE_SIMPLE_CONVERSION_FUNCTIONS(TargetMachine, LLVMTargetMachineRef)
 
-namespace {
-// LLVM's default error diagnostic terminates the process. Capture pass errors
-// for the caller and preserve the context's ordinary handling of warnings.
-class PGODiagnostics final : public DiagnosticHandler {
-  DiagnosticHandler *Previous;
-  std::string &Message;
-
-public:
-  PGODiagnostics(DiagnosticHandler *Previous, std::string &Message)
-      : Previous(Previous), Message(Message) {}
-
-  bool handleDiagnostics(const DiagnosticInfo &Info) override {
-    if (Info.getSeverity() != DS_Error)
-      return Previous && Previous->handleDiagnostics(Info);
-    raw_string_ostream OS(Message);
-    if (!Message.empty())
-      OS << '\n';
-    DiagnosticPrinterRawOStream Printer(OS);
-    Info.print(Printer);
-    return true;
-  }
-};
-} // namespace
-
 LLVMErrorRef LLVMGoCheckIRPGOAvailable() { return LLVMErrorSuccess; }
 
 LLVMErrorRef LLVMGoValidateIRPGOProfile(const char *Path) {
-  auto Buffer = MemoryBuffer::getFile(Path);
+  auto Buffer = MemoryBuffer::getFile(Path, /*IsText=*/false,
+                                      /*RequiresNullTerminator=*/false);
   if (!Buffer)
     return wrap(errorCodeToError(Buffer.getError()));
   if (!IndexedInstrProfReader::hasFormat(**Buffer)) {
@@ -83,6 +59,7 @@ LLVMErrorRef LLVMGoValidateIRPGOProfile(const char *Path) {
   if ((*Reader)->functionEntryOnly())
     return LLVMCreateStringError(
         "LLVM cannot optimize with a function-entry-only IR profile");
+  // Traverse every record so errors in lazily decoded data reach getError().
   for (const auto &Record : **Reader)
     (void)Record;
   return wrap((*Reader)->getError());
@@ -92,6 +69,7 @@ LLVMErrorRef LLVMGoRunPassesWithPGO(LLVMModuleRef M, LLVMTargetMachineRef TM,
                                     const char *Pipeline, const char *Profile,
                                     LLVMBool Generate, LLVMBool AtomicCounters,
                                     size_t *Matched) {
+  *Matched = 0;
   // LLVM 23 terminates the process when its pipeline parser sees these
   // removed size levels. Size pipelines use O2 plus function attributes.
   if (StringRef(Pipeline).contains("<Os>") ||
@@ -128,14 +106,26 @@ LLVMErrorRef LLVMGoRunPassesWithPGO(LLVMModuleRef M, LLVMTargetMachineRef TM,
   ModulePassManager MPM;
   if (Error E = PB.parsePassPipeline(MPM, Pipeline))
     return wrap(std::move(E));
-  LLVMContext &Context = Mod.getContext();
-  auto Previous = Context.getDiagnosticHandler();
-  std::string Message;
-  Context.setDiagnosticHandler(
-      std::make_unique<PGODiagnostics>(Previous.get(), Message));
+  // LLVMContext sets HasErrors before delivering a diagnostic to its handler.
+  // Leave the handler and its filter policy in place, and distinguish errors
+  // from this pipeline even when the context has already reported an error.
+  auto *Handler =
+      const_cast<DiagnosticHandler *>(Mod.getContext().getDiagHandlerPtr());
+  if (!Handler)
+    return LLVMCreateStringError(
+        "RunPassesWithPGO requires a context diagnostic handler");
+  bool HadErrors = std::exchange(Handler->HasErrors, false);
+  scope_exit RestoreErrors([&] { Handler->HasErrors |= HadErrors; });
   MPM.run(Mod, MAM);
-  Context.setDiagnosticHandler(std::move(Previous));
-  return Message.empty() ? LLVMErrorSuccess
-                         : LLVMCreateStringError(Message.c_str());
+  if (!Handler->HasErrors)
+    return LLVMErrorSuccess;
+  if (!Generate) {
+    // Surface file and format errors to the Go caller as well as the context.
+    if (Error E = unwrap(LLVMGoValidateIRPGOProfile(Profile)))
+      return wrap(createFileError(Profile, std::move(E)));
+  }
+  return wrap(
+      createStringError(Twine("LLVM reported an error in PGO pipeline ") +
+                        Pipeline + " (see the context diagnostics)"));
 }
 #endif

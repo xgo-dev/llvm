@@ -5,6 +5,9 @@
 package llvm
 
 /*
+// LLVM's pass headers instantiate ErrorInfo templates that can reference RTTI
+// for llvm::ErrorInfoBase in unoptimized builds. LLVM built without RTTI does
+// not export that symbol. cgo applies this option to the package's C++ files.
 #cgo !windows CXXFLAGS: -fno-rtti
 #include <stdlib.h>
 #include "PGOBindings.h"
@@ -33,6 +36,7 @@ type PGOOptions struct {
 }
 
 // CheckIRPGOAvailable reports whether this build provides the native PGO API.
+// The native implementation requires a non-Windows build using LLVM 23 or newer.
 func CheckIRPGOAvailable() error {
 	return pgoError(C.LLVMGoCheckIRPGOAvailable())
 }
@@ -54,10 +58,19 @@ func ValidateIRPGOProfile(path string) error {
 // optimization. On profile use, the result counts defined functions with entry
 // counts immediately after LLVM's profile annotation pass, including zero-count
 // functions. For fresh IR these are the matched functions. Subsequent inlining
-// or dead code elimination does not change this count.
+// or dead code elimination does not change this count. Generation returns zero.
+//
+// RunPassesWithPGO requires LLVM 23 or newer on non-Windows builds. It returns
+// an error for the removed Os and Oz pipeline levels. Use O2 with the optsize
+// or minsize function attributes for size optimization.
+//
+// Pass diagnostics go to the module context's existing handler. The context
+// must have a handler (as NewContext and GlobalContext do). A diagnostic of
+// error severity makes this method return an error. The caller must provide
+// exclusive access to the context and its modules while the pipeline runs.
 func (mod Module) RunPassesWithPGO(pipeline string, tm TargetMachine, opts PGOOptions) (int, error) {
-	if mod.C == nil {
-		return 0, errors.New("PGO requires a module")
+	if mod.IsNil() {
+		return 0, errors.New("llvm: RunPassesWithPGO requires a module")
 	}
 	switch opts.Action {
 	case PGOGenerate:
@@ -65,8 +78,11 @@ func (mod Module) RunPassesWithPGO(pipeline string, tm TargetMachine, opts PGOOp
 			return 0, errors.New("PGOGenerate does not take an input profile")
 		}
 	case PGOUse:
-		if opts.ProfileFile == "" || opts.AtomicCounters {
-			return 0, errors.New("PGOUse requires an input profile and does not take AtomicCounters")
+		if opts.ProfileFile == "" {
+			return 0, errors.New("PGOUse requires an input profile")
+		}
+		if opts.AtomicCounters {
+			return 0, errors.New("AtomicCounters requires PGOGenerate")
 		}
 	default:
 		return 0, errors.New("unknown PGO action")
