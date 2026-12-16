@@ -13,6 +13,16 @@ LLVMValueRef LLVMGoGetNamedValue(LLVMModuleRef M, const char *Name, size_t Len);
 LLVMBool LLVMGoGetConstantAllocationSize(LLVMValueRef Call, uint64_t *Size);
 // Invalid inputs are reported to the Go layer, which raises a Go panic.
 LLVMValueRef LLVMGoCloneFunction(LLVMValueRef Fn); // null on invalid input
+typedef struct LLVMGoOpaqueValueToValueMap *LLVMGoValueToValueMapRef;
+LLVMGoValueToValueMapRef LLVMGoCreateValueToValueMap(void);
+void LLVMGoDisposeValueToValueMap(LLVMGoValueToValueMapRef Map);
+void LLVMGoValueToValueMapSet(LLVMGoValueToValueMapRef Map, LLVMValueRef Old,
+                              LLVMValueRef Replacement);
+LLVMBasicBlockRef LLVMGoCloneBasicBlock(LLVMBasicBlockRef BB,
+                                       LLVMGoValueToValueMapRef Map,
+                                       const char *Suffix, size_t Len);
+void LLVMGoRemapInstructionsInBlocks(LLVMBasicBlockRef *Blocks, size_t Count,
+                                     LLVMGoValueToValueMapRef Map);
 LLVMBool LLVMGoSimplifyInstructionsInBlock(LLVMBasicBlockRef BB);
 LLVMBool LLVMGoConstantFoldTerminator(LLVMBasicBlockRef BB,
                                       LLVMBool DeleteDead);
