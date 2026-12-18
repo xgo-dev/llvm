@@ -26,8 +26,9 @@ available only with older version tags. `IntrinsicDescriptors` exposes the
 linked LLVM's metadata: LLVM 23 uses `Overloaded`/`Match` records and separate
 vector and element constraints instead of `ArgumentKind`. See `IITDescriptor`
 for the version-specific fields. Size optimization uses `default<O2>` with
-`optsize`/`minsize` attributes; LLVM 23 terminates the process for the removed
-`default<Os>` and `default<Oz>` pipelines instead of returning an error.
+`optsize`/`minsize` attributes. Passing the removed `default<Os>` or
+`default<Oz>` pipelines to `RunPasses` terminates the process on LLVM 23.
+`RunPassesWithPGO` returns an error for these pipelines.
 
 ## Usage
 
