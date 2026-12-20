@@ -10,9 +10,13 @@
 #include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
+#include "llvm/Support/CBindingWrapping.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 #include "llvm/Transforms/Utils/Local.h"
+#include "llvm/Transforms/Utils/ValueMapper.h"
 using namespace llvm;
+
+DEFINE_SIMPLE_CONVERSION_FUNCTIONS(ValueToValueMapTy, LLVMGoValueToValueMapRef)
 
 // Keep the Go TailCallKind constants and the C boundary in sync with LLVM.
 static_assert(CallInst::TCK_None == 0 && CallInst::TCK_Tail == 1 &&
@@ -44,6 +48,31 @@ LLVMValueRef LLVMGoCloneFunction(LLVMValueRef Fn) {
     return nullptr;
   ValueToValueMapTy Map;
   return wrap(CloneFunction(F, Map));
+}
+LLVMGoValueToValueMapRef LLVMGoCreateValueToValueMap(void) {
+  return wrap(new ValueToValueMapTy());
+}
+void LLVMGoDisposeValueToValueMap(LLVMGoValueToValueMapRef Map) {
+  delete unwrap(Map);
+}
+void LLVMGoValueToValueMapSet(LLVMGoValueToValueMapRef Map, LLVMValueRef Old,
+                              LLVMValueRef Replacement) {
+  (*unwrap(Map))[unwrap(Old)] = unwrap(Replacement);
+}
+LLVMBasicBlockRef LLVMGoCloneBasicBlock(LLVMBasicBlockRef BB,
+                                       LLVMGoValueToValueMapRef Map,
+                                       const char *Suffix, size_t Len) {
+  auto *Block = BB ? unwrap(BB) : nullptr;
+  if (!Block || !Block->getParent())
+    return nullptr;
+  return wrap(CloneBasicBlock(Block, *unwrap(Map), StringRef(Suffix, Len),
+                              Block->getParent()));
+}
+void LLVMGoRemapInstructionsInBlocks(LLVMBasicBlockRef *Blocks, size_t Count,
+                                     LLVMGoValueToValueMapRef Map) {
+  remapInstructionsInBlocks(
+      ArrayRef<BasicBlock *>(reinterpret_cast<BasicBlock **>(Blocks), Count),
+      *unwrap(Map));
 }
 LLVMBool LLVMGoSimplifyInstructionsInBlock(LLVMBasicBlockRef BB) {
   return SimplifyInstructionsInBlock(unwrap(BB));

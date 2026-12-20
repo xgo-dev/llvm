@@ -34,6 +34,52 @@ func (v Value) CloneFunction() (clone Value) {
 	return
 }
 
+// ValueToValueMap holds LLVM's native mappings for one group of cloned blocks.
+type ValueToValueMap struct {
+	C C.LLVMGoValueToValueMapRef
+}
+
+// NewValueToValueMap creates an empty map. Its owner must call Dispose once.
+func NewValueToValueMap() ValueToValueMap {
+	return ValueToValueMap{C: C.LLVMGoCreateValueToValueMap()}
+}
+
+// Dispose releases the map. The mapped IR values still belong to their module.
+func (m ValueToValueMap) Dispose() { C.LLVMGoDisposeValueToValueMap(m.C) }
+
+// Set records an original value and its replacement, such as P -> P.fast.
+func (m ValueToValueMap) Set(old, replacement Value) {
+	C.LLVMGoValueToValueMapSet(m.C, old.C, replacement.C)
+}
+
+// CloneBasicBlock appends a copy to the same function and maps its instructions.
+//
+//	P: %x = load ...       P.fast: %x.fast = load ...
+//
+// LLVM records %x -> %x.fast. The caller records P -> P.fast with Set.
+func (bb BasicBlock) CloneBasicBlock(m ValueToValueMap, suffix string) (clone BasicBlock) {
+	text := C.CString(suffix)
+	defer C.free(unsafe.Pointer(text))
+	clone.C = C.LLVMGoCloneBasicBlock(bb.C, m.C, text, C.size_t(len(suffix)))
+	if clone.IsNil() {
+		panic("llvm: CloneBasicBlock requires a block in a function")
+	}
+	return
+}
+
+// RemapInstructionsInBlocks applies m to the instructions and debug records in blocks.
+//
+//	P -> K       P.fast -> K.fast
+//
+// Once both copies are mapped, blockaddress(@f, %K) in P.fast refers to K.fast.
+func RemapInstructionsInBlocks(blocks []BasicBlock, m ValueToValueMap) {
+	var ptr *C.LLVMBasicBlockRef
+	if len(blocks) != 0 {
+		ptr = llvmBasicBlockRefPtr(&blocks[0])
+	}
+	C.LLVMGoRemapInstructionsInBlocks(ptr, C.size_t(len(blocks)), m.C)
+}
+
 // SimplifyInstructionsInBlock folds instructions using locally available facts.
 // It returns whether the block changed and may erase instructions.
 func (bb BasicBlock) SimplifyInstructionsInBlock() bool {
